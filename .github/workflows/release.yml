@@ -24,6 +24,8 @@ on:
         required: false
         default: false
 
+permissions: {}
+
 env:
   CRYSTAL_VERSION: "1.21.0"
 
@@ -31,16 +33,18 @@ jobs:
   bump:
     name: Bump version and tag
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       version: ${{ steps.cz.outputs.version }}
       tag: ${{ steps.cz.outputs.tag}}
     steps:
       - name: Checkout
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           # cz walks the full commit history to compute the target version
           fetch-depth: 0
-          token: ${{ secrets.RELEASE_PAT }}
+          persist-credentials: false
 
       - name: Configure git with SSH signing
         env:
@@ -65,20 +69,22 @@ jobs:
 
       - name: Bump version, tag, and capture release notes
         id: cz
+        env:
+          PRERELEASE: ${{ inputs.prerelease }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          SHAME: ${{ inputs.shame }}
         run: |
-          PRE_FLAG=""
-          if [ "${{ inputs.prerelease }}" != "none" ]; then
-            PRE_FLAG="--prerelease ${{ inputs.prerelease }}"
+          bump_flags=()
+          if [ "$PRERELEASE" != "none" ]; then
+            bump_flags+=(--prerelease "$PRERELEASE")
           fi
-          DRY_FLAG=""
-          if [ "${{ inputs.dry_run }}" = "true" ]; then
-            DRY_FLAG="--dry-run"
+          if [ "$SHAME" = "true" ]; then
+            bump_flags+=(--increment PATCH)
           fi
-          INCREMENT_FLAG=""
-          if [ "${{ inputs.shame }}" = "true" ]; then
-            INCREMENT_FLAG="--increment PATCH"
+          if [ "$DRY_RUN" = "true" ]; then
+            bump_flags+=(--dry-run)
           fi
-          cz bump --yes --changelog --changelog-to-stdout $PRE_FLAG $INCREMENT_FLAG $DRY_FLAG > release_notes.md
+          cz bump --yes --changelog --changelog-to-stdout "${bump_flags[@]}" > release_notes.md
 
           # In dry-run mode, no tag is created, so derive the *would-be* version from cz output
           NEW_VERSION=$(cz version --project)
@@ -97,7 +103,13 @@ jobs:
 
       - name: Push commit and tag
         if: inputs.dry_run != true
-        run: git push --follow-tags
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PAT }}
+        run: |
+          # Supply the PAT to Git for this push without saving it in the checkout.
+          git -c credential.helper= \
+            -c "credential.${GITHUB_SERVER_URL}.helper=!gh auth git-credential" \
+            push --follow-tags
 
       - name: Upload release notes
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -110,8 +122,6 @@ jobs:
     needs: bump
     if: inputs.dry_run != true
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
       - name: Download release notes
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -122,17 +132,19 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PAT }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          RELEASE_TAG: ${{ needs.bump.outputs.tag }}
         run: |
           # No build artifacts are attached because sheen is a library shard.
-          PRERELEASE_FLAG=""
-          if [ "${{ inputs.prerelease }}" != "none" ]; then
-            PRERELEASE_FLAG="--prerelease"
+          release_flags=()
+          if [ "$PRERELEASE" != "none" ]; then
+            release_flags+=(--prerelease)
           fi
-          gh release create "${{ needs.bump.outputs.tag }}" \
+          gh release create "$RELEASE_TAG" \
             --repo "$GITHUB_REPOSITORY" \
-            --title "${{ needs.bump.outputs.tag }}" \
+            --title "$RELEASE_TAG" \
             --notes-file artifacts/release_notes.md \
-            $PRERELEASE_FLAG
+            "${release_flags[@]}"
 
   docs:
     name: Publish API docs
@@ -141,8 +153,8 @@ jobs:
     if: inputs.dry_run != true && inputs.prerelease == 'none'
     permissions:
       contents: read
-      pages: write
-      id-token: write
+      pages: write # Allow the called workflow to deploy Pages.
+      id-token: write # Allow the called workflow to authenticate to Pages.
     uses: ./.github/workflows/docs.yml
     with:
       ref: ${{ needs.bump.outputs.tag }}
