@@ -82,7 +82,7 @@ describe Sheen::Style do
     end
 
     it "forwards a block-taking setter to the wrapped Style" do
-      built = Sheen.style { |sty| sty.bold.transform(&.upcase) }
+      built = Sheen.style(&.bold.transform(&.upcase))
       built.bold?.should be_true
       built.transform_set?.should be_true
       built.transform.not_nil!.call("hi").should eq("HI") # ameba:disable Lint/NotNil
